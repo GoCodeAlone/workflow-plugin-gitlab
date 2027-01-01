@@ -15,6 +15,9 @@ import (
 
 func typedTriggerPipeline(client GitLabClient) sdk.TypedStepHandler[*contracts.TriggerPipelineConfig, *contracts.TriggerPipelineInput, *contracts.PipelineOutput] {
 	return func(ctx context.Context, req sdk.TypedStepRequest[*contracts.TriggerPipelineConfig, *contracts.TriggerPipelineInput]) (*sdk.TypedStepResult[*contracts.PipelineOutput], error) {
+		if err := validateGitLabTypedToken(req.Config, req.Input); err != nil {
+			return &sdk.TypedStepResult[*contracts.PipelineOutput]{Output: &contracts.PipelineOutput{Error: err.Error()}, StopPipeline: true}, nil
+		}
 		step, err := newTriggerPipelineStep("", mergeMessages(req.Config, req.Input), client)
 		if err != nil {
 			return &sdk.TypedStepResult[*contracts.PipelineOutput]{Output: &contracts.PipelineOutput{Error: err.Error()}, StopPipeline: true}, nil
@@ -23,12 +26,16 @@ func typedTriggerPipeline(client GitLabClient) sdk.TypedStepHandler[*contracts.T
 		if err != nil {
 			return nil, err
 		}
-		return &sdk.TypedStepResult[*contracts.PipelineOutput]{Output: pipelineOutputFromMap(result.Output), StopPipeline: result.StopPipeline}, nil
+		output := pipelineOutputFromMap(result.Output)
+		return &sdk.TypedStepResult[*contracts.PipelineOutput]{Output: output, StopPipeline: result.StopPipeline || output.GetError() != ""}, nil
 	}
 }
 
 func typedPipelineStatus(client GitLabClient) sdk.TypedStepHandler[*contracts.PipelineStatusConfig, *contracts.PipelineStatusInput, *contracts.PipelineOutput] {
 	return func(ctx context.Context, req sdk.TypedStepRequest[*contracts.PipelineStatusConfig, *contracts.PipelineStatusInput]) (*sdk.TypedStepResult[*contracts.PipelineOutput], error) {
+		if err := validateGitLabTypedToken(req.Config, req.Input); err != nil {
+			return &sdk.TypedStepResult[*contracts.PipelineOutput]{Output: &contracts.PipelineOutput{Error: err.Error()}, StopPipeline: true}, nil
+		}
 		step, err := newPipelineStatusStep("", mergeMessages(req.Config, req.Input), client)
 		if err != nil {
 			return &sdk.TypedStepResult[*contracts.PipelineOutput]{Output: &contracts.PipelineOutput{Error: err.Error()}, StopPipeline: true}, nil
@@ -37,12 +44,16 @@ func typedPipelineStatus(client GitLabClient) sdk.TypedStepHandler[*contracts.Pi
 		if err != nil {
 			return nil, err
 		}
-		return &sdk.TypedStepResult[*contracts.PipelineOutput]{Output: pipelineOutputFromMap(result.Output), StopPipeline: result.StopPipeline}, nil
+		output := pipelineOutputFromMap(result.Output)
+		return &sdk.TypedStepResult[*contracts.PipelineOutput]{Output: output, StopPipeline: result.StopPipeline || output.GetError() != ""}, nil
 	}
 }
 
 func typedCreateMergeRequest(client GitLabClient) sdk.TypedStepHandler[*contracts.CreateMergeRequestConfig, *contracts.CreateMergeRequestInput, *contracts.MergeRequestOutput] {
 	return func(ctx context.Context, req sdk.TypedStepRequest[*contracts.CreateMergeRequestConfig, *contracts.CreateMergeRequestInput]) (*sdk.TypedStepResult[*contracts.MergeRequestOutput], error) {
+		if err := validateGitLabTypedToken(req.Config, req.Input); err != nil {
+			return &sdk.TypedStepResult[*contracts.MergeRequestOutput]{Output: &contracts.MergeRequestOutput{Error: err.Error()}, StopPipeline: true}, nil
+		}
 		step, err := newCreateMRStep("", mergeMessages(req.Config, req.Input), client)
 		if err != nil {
 			return &sdk.TypedStepResult[*contracts.MergeRequestOutput]{Output: &contracts.MergeRequestOutput{Error: err.Error()}, StopPipeline: true}, nil
@@ -51,12 +62,16 @@ func typedCreateMergeRequest(client GitLabClient) sdk.TypedStepHandler[*contract
 		if err != nil {
 			return nil, err
 		}
-		return &sdk.TypedStepResult[*contracts.MergeRequestOutput]{Output: mergeRequestOutputFromMap(result.Output), StopPipeline: result.StopPipeline}, nil
+		output := mergeRequestOutputFromMap(result.Output)
+		return &sdk.TypedStepResult[*contracts.MergeRequestOutput]{Output: output, StopPipeline: result.StopPipeline || output.GetError() != ""}, nil
 	}
 }
 
 func typedMRComment(client GitLabClient) sdk.TypedStepHandler[*contracts.MRCommentConfig, *contracts.MRCommentInput, *contracts.MRCommentOutput] {
 	return func(ctx context.Context, req sdk.TypedStepRequest[*contracts.MRCommentConfig, *contracts.MRCommentInput]) (*sdk.TypedStepResult[*contracts.MRCommentOutput], error) {
+		if err := validateGitLabTypedToken(req.Config, req.Input); err != nil {
+			return &sdk.TypedStepResult[*contracts.MRCommentOutput]{Output: &contracts.MRCommentOutput{Error: err.Error()}, StopPipeline: true}, nil
+		}
 		step, err := newMRCommentStep("", mergeMessages(req.Config, req.Input), client)
 		if err != nil {
 			return &sdk.TypedStepResult[*contracts.MRCommentOutput]{Output: &contracts.MRCommentOutput{Error: err.Error()}, StopPipeline: true}, nil
@@ -65,7 +80,8 @@ func typedMRComment(client GitLabClient) sdk.TypedStepHandler[*contracts.MRComme
 		if err != nil {
 			return nil, err
 		}
-		return &sdk.TypedStepResult[*contracts.MRCommentOutput]{Output: mrCommentOutputFromMap(result.Output), StopPipeline: result.StopPipeline}, nil
+		output := mrCommentOutputFromMap(result.Output)
+		return &sdk.TypedStepResult[*contracts.MRCommentOutput]{Output: output, StopPipeline: result.StopPipeline || output.GetError() != ""}, nil
 	}
 }
 
@@ -96,11 +112,29 @@ func typedParseWebhook() sdk.TypedStepHandler[*contracts.ParseWebhookConfig, *co
 }
 
 func (m *gitlabClientModule) InvokeMethod(method string, args map[string]any) (map[string]any, error) {
+	return m.InvokeMethodContext(context.Background(), method, args)
+}
+
+func (m *gitlabClientModule) InvokeMethodContext(ctx context.Context, method string, args map[string]any) (map[string]any, error) {
 	client := m.NewHTTPClient()
-	if m.token == "mock" {
-		client = &mockGitLabClient{}
+	if raw, exists := args["url"]; exists {
+		value, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("gitlab module endpoint conflict")
+		}
+		if value != "" {
+			base, err := canonicalGitLabBase(value)
+			if err != nil || base != m.url {
+				return nil, fmt.Errorf("gitlab module endpoint conflict")
+			}
+		}
 	}
 	token := strVal(args, "token")
+	if raw, exists := args["token"]; exists {
+		if _, ok := raw.(string); !ok {
+			return nil, fmt.Errorf("gitlab module credential conflict")
+		}
+	}
 	if token == "" {
 		token = m.token
 	}
@@ -111,20 +145,23 @@ func (m *gitlabClientModule) InvokeMethod(method string, args map[string]any) (m
 		if ref == "" {
 			ref = "main"
 		}
-		pipeline, err := client.TriggerPipeline(context.Background(), strVal(args, "project"), ref, variables, token)
+		pipeline, err := client.TriggerPipeline(ctx, strVal(args, "project"), ref, variables, token)
 		if err != nil {
 			return nil, err
 		}
 		return pipelineToMap(pipeline), nil
 	case "pipeline_status":
-		pipelineID, _ := toInt(args["pipeline_id"])
-		pipeline, err := client.GetPipeline(context.Background(), strVal(args, "project"), pipelineID, token)
+		pipelineID, ok := toInt(args["pipeline_id"])
+		if !ok || pipelineID <= 0 {
+			return nil, fmt.Errorf("gitlab pipeline identity invalid")
+		}
+		pipeline, err := client.GetPipeline(ctx, strVal(args, "project"), pipelineID, token)
 		if err != nil {
 			return nil, err
 		}
 		return pipelineToMap(pipeline), nil
 	case "create_merge_request":
-		mr, err := client.CreateMergeRequest(context.Background(), strVal(args, "project"), MergeRequestOptions{
+		mr, err := client.CreateMergeRequest(ctx, strVal(args, "project"), MergeRequestOptions{
 			SourceBranch: strVal(args, "source_branch"),
 			TargetBranch: strVal(args, "target_branch"),
 			Title:        strVal(args, "title"),
@@ -135,8 +172,11 @@ func (m *gitlabClientModule) InvokeMethod(method string, args map[string]any) (m
 		}
 		return mergeRequestToMap(mr), nil
 	case "mr_comment":
-		mrIID, _ := toInt(args["mr_iid"])
-		if err := client.CommentOnMR(context.Background(), strVal(args, "project"), mrIID, strVal(args, "body"), token); err != nil {
+		mrIID, ok := toInt(args["mr_iid"])
+		if !ok || mrIID <= 0 {
+			return nil, fmt.Errorf("gitlab merge request identity invalid")
+		}
+		if err := client.CommentOnMR(ctx, strVal(args, "project"), mrIID, strVal(args, "body"), token); err != nil {
 			return nil, err
 		}
 		return map[string]any{"commented": true, "project": strVal(args, "project"), "mr_iid": mrIID}, nil
@@ -156,7 +196,11 @@ func (m *gitlabClientModule) InvokeTypedMethod(method string, input *anypb.Any) 
 		if err != nil {
 			return nil, err
 		}
-		return anypb.New(pipelineOutputFromMap(out))
+		result := pipelineOutputFromMap(out)
+		if result.GetError() != "" {
+			return nil, fmt.Errorf("%s", result.GetError())
+		}
+		return anypb.New(result)
 	case "pipeline_status":
 		args, err := unpackTypedArgs(input, &contracts.PipelineStatusInput{})
 		if err != nil {
@@ -166,7 +210,11 @@ func (m *gitlabClientModule) InvokeTypedMethod(method string, input *anypb.Any) 
 		if err != nil {
 			return nil, err
 		}
-		return anypb.New(pipelineOutputFromMap(out))
+		result := pipelineOutputFromMap(out)
+		if result.GetError() != "" {
+			return nil, fmt.Errorf("%s", result.GetError())
+		}
+		return anypb.New(result)
 	case "create_merge_request":
 		args, err := unpackTypedArgs(input, &contracts.CreateMergeRequestInput{})
 		if err != nil {
@@ -176,7 +224,11 @@ func (m *gitlabClientModule) InvokeTypedMethod(method string, input *anypb.Any) 
 		if err != nil {
 			return nil, err
 		}
-		return anypb.New(mergeRequestOutputFromMap(out))
+		result := mergeRequestOutputFromMap(out)
+		if result.GetError() != "" {
+			return nil, fmt.Errorf("%s", result.GetError())
+		}
+		return anypb.New(result)
 	case "mr_comment":
 		args, err := unpackTypedArgs(input, &contracts.MRCommentInput{})
 		if err != nil {
@@ -186,7 +238,11 @@ func (m *gitlabClientModule) InvokeTypedMethod(method string, input *anypb.Any) 
 		if err != nil {
 			return nil, err
 		}
-		return anypb.New(mrCommentOutputFromMap(out))
+		result := mrCommentOutputFromMap(out)
+		if result.GetError() != "" {
+			return nil, fmt.Errorf("%s", result.GetError())
+		}
+		return anypb.New(result)
 	default:
 		return nil, fmt.Errorf("unknown method: %s", method)
 	}
@@ -206,6 +262,26 @@ func unpackTypedArgs[T proto.Message](input *anypb.Any, target T) (T, error) {
 		return zero, err
 	}
 	return target, nil
+}
+
+func validateGitLabTypedToken(config, input proto.Message) error {
+	a := strVal(protoMessageToMap(config), "token")
+	b := strVal(protoMessageToMap(input), "token")
+	if a == "" || b == "" {
+		return nil
+	}
+	left, err := resolveGitLabToken(a)
+	if err != nil {
+		return err
+	}
+	right, err := resolveGitLabToken(b)
+	if err != nil {
+		return err
+	}
+	if left != right {
+		return fmt.Errorf("gitlab configured credential conflict")
+	}
+	return nil
 }
 
 func mergeMessages(messages ...proto.Message) map[string]any {
@@ -283,8 +359,15 @@ func mergeRequestToMap(mr *MergeRequest) map[string]any {
 }
 
 func pipelineOutputFromMap(values map[string]any) *contracts.PipelineOutput {
+	if message := strVal(values, "error"); message != "" {
+		return &contracts.PipelineOutput{Error: message}
+	}
+	id, ok := typedGitLabID(values, "pipeline_id")
+	if !ok {
+		return &contracts.PipelineOutput{Error: "gitlab pipeline identity not representable in typed contract"}
+	}
 	return &contracts.PipelineOutput{
-		PipelineId: int32Val(values, "pipeline_id"),
+		PipelineId: id,
 		Status:     strVal(values, "status"),
 		Ref:        strVal(values, "ref"),
 		Sha:        strVal(values, "sha"),
@@ -295,9 +378,17 @@ func pipelineOutputFromMap(values map[string]any) *contracts.PipelineOutput {
 }
 
 func mergeRequestOutputFromMap(values map[string]any) *contracts.MergeRequestOutput {
+	if message := strVal(values, "error"); message != "" {
+		return &contracts.MergeRequestOutput{Error: message}
+	}
+	id, ok := typedGitLabID(values, "mr_id")
+	iid, iok := typedGitLabID(values, "mr_iid")
+	if !ok || !iok {
+		return &contracts.MergeRequestOutput{Error: "gitlab merge request identity not representable in typed contract"}
+	}
 	return &contracts.MergeRequestOutput{
-		MrId:         int32Val(values, "mr_id"),
-		MrIid:        int32Val(values, "mr_iid"),
+		MrId:         id,
+		MrIid:        iid,
 		Title:        strVal(values, "title"),
 		State:        strVal(values, "state"),
 		SourceBranch: strVal(values, "source_branch"),
@@ -308,10 +399,17 @@ func mergeRequestOutputFromMap(values map[string]any) *contracts.MergeRequestOut
 }
 
 func mrCommentOutputFromMap(values map[string]any) *contracts.MRCommentOutput {
+	if message := strVal(values, "error"); message != "" {
+		return &contracts.MRCommentOutput{Error: message}
+	}
+	iid, ok := typedGitLabID(values, "mr_iid")
+	if !ok {
+		return &contracts.MRCommentOutput{Error: "gitlab merge request identity not representable in typed contract"}
+	}
 	return &contracts.MRCommentOutput{
 		Commented: boolVal(values, "commented"),
 		Project:   strVal(values, "project"),
-		MrIid:     int32Val(values, "mr_iid"),
+		MrIid:     iid,
 		Error:     strVal(values, "error"),
 	}
 }
@@ -328,12 +426,9 @@ func parseWebhookOutputFromMap(values map[string]any) *contracts.ParseWebhookOut
 	return output
 }
 
-func int32Val(values map[string]any, key string) int32 {
-	if values == nil {
-		return 0
-	}
-	n, _ := toInt(values[key])
-	return int32(n)
+func typedGitLabID(values map[string]any, key string) (int32, bool) {
+	n, ok := toInt(values[key])
+	return int32(n), ok && n > 0 && int64(n) <= 2147483647
 }
 
 func boolVal(values map[string]any, key string) bool {
@@ -361,12 +456,12 @@ func toInt(value any) (int, bool) {
 	case int32:
 		return int(v), true
 	case int64:
-		return int(v), true
+		return int(v), int64(int(v)) == v
 	case float64:
-		return int(v), true
+		return int(v), float64(int(v)) == v
 	case json.Number:
 		n, err := v.Int64()
-		return int(n), err == nil
+		return int(n), err == nil && int64(int(n)) == n
 	default:
 		return 0, false
 	}
