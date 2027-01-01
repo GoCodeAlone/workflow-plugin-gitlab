@@ -213,7 +213,10 @@ func (p *gitlabPlugin) registerClient(module *gitlabClientModule) {
 }
 
 func (p *gitlabPlugin) clientFromConfig(config map[string]any) (GitLabClient, error) {
-	name, _ := config["client"].(string)
+	name, ok := config["client"].(string)
+	if _, exists := config["client"]; exists && !ok {
+		return nil, fmt.Errorf("gitlab client module selector invalid")
+	}
 	if name == "" {
 		return nil, nil
 	}
@@ -223,8 +226,29 @@ func (p *gitlabPlugin) clientFromConfig(config map[string]any) (GitLabClient, er
 	if !ok {
 		return nil, fmt.Errorf("gitlab client module %q not found", name)
 	}
-	if module.token == "mock" {
-		return &mockGitLabClient{}, nil
+	if raw, exists := config["url"]; exists {
+		value, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("gitlab module endpoint conflict")
+		}
+		if value != "" {
+			base, err := canonicalGitLabBase(value)
+			if err != nil || base != module.url {
+				return nil, fmt.Errorf("gitlab module endpoint conflict")
+			}
+		}
+	}
+	if raw, exists := config["token"]; exists {
+		value, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("gitlab module credential conflict")
+		}
+		if value != "" {
+			token, err := resolveGitLabToken(value)
+			if err != nil || token != module.token {
+				return nil, fmt.Errorf("gitlab module credential conflict")
+			}
+		}
 	}
 	return module.NewHTTPClient(), nil
 }

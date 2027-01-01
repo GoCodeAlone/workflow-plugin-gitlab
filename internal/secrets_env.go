@@ -72,14 +72,14 @@ func newSDKGitLabSecretsEnvironmentAPI(token, baseURL string) (gitLabSecretsEnvi
 	if token == "" {
 		return nil, errors.New("gitlab token is required")
 	}
-	baseURL = strings.TrimSpace(baseURL)
-	opts := []gitlab.ClientOptionFunc{}
-	if baseURL != "" {
-		opts = append(opts, gitlab.WithBaseURL(baseURL))
-	}
-	client, err := gitlab.NewClient(token, opts...)
+	base, httpClient, err := newOwnedGitLabHTTPClient(baseURL)
 	if err != nil {
-		return nil, fmt.Errorf("create gitlab client: %w", err)
+		return nil, err
+	}
+	client, err := gitlab.NewClient(token, gitlab.WithBaseURL(base),
+		gitlab.WithHTTPClient(httpClient), gitlab.WithoutRetries())
+	if err != nil {
+		return nil, errors.New("gitlab API client initialization failed")
 	}
 	return &sdkGitLabSecretsEnvironmentAPI{client: client}, nil
 }
@@ -102,18 +102,18 @@ func (a *sdkGitLabSecretsEnvironmentAPI) setProjectVariable(ctx context.Context,
 	filter := variableFilter(opts.EnvironmentScope)
 	_, resp, getErr := a.client.ProjectVariables.GetVariable(opts.Project, opts.Key, &gitlab.GetProjectVariableOptions{Filter: filter}, gitlab.WithContext(ctx))
 	if getErr == nil {
-		updated, _, err := a.client.ProjectVariables.UpdateVariable(opts.Project, opts.Key, projectVariableUpdateOptions(opts, filter), gitlab.WithContext(ctx))
+		updated, updateResp, err := a.client.ProjectVariables.UpdateVariable(opts.Project, opts.Key, projectVariableUpdateOptions(opts, filter), gitlab.WithContext(ctx))
 		if err != nil {
-			return gitLabVariableStatus{}, fmt.Errorf("update gitlab project variable %s: %w", opts.Key, err)
+			return gitLabVariableStatus{}, gitLabSDKFailure(ctx, gitLabStatusCode(updateResp))
 		}
 		return projectVariableStatus(updated), nil
 	}
 	if !gitLabNotFound(resp) {
-		return gitLabVariableStatus{}, fmt.Errorf("get gitlab project variable %s: %w", opts.Key, getErr)
+		return gitLabVariableStatus{}, gitLabSDKFailure(ctx, gitLabStatusCode(resp))
 	}
-	created, _, err := a.client.ProjectVariables.CreateVariable(opts.Project, projectVariableCreateOptions(opts), gitlab.WithContext(ctx))
+	created, createResp, err := a.client.ProjectVariables.CreateVariable(opts.Project, projectVariableCreateOptions(opts), gitlab.WithContext(ctx))
 	if err != nil {
-		return gitLabVariableStatus{}, fmt.Errorf("create gitlab project variable %s: %w", opts.Key, err)
+		return gitLabVariableStatus{}, gitLabSDKFailure(ctx, gitLabStatusCode(createResp))
 	}
 	return projectVariableStatus(created), nil
 }
@@ -122,18 +122,18 @@ func (a *sdkGitLabSecretsEnvironmentAPI) setGroupVariable(ctx context.Context, o
 	filter := variableFilter(opts.EnvironmentScope)
 	_, resp, getErr := a.client.GroupVariables.GetVariable(opts.Group, opts.Key, &gitlab.GetGroupVariableOptions{Filter: filter}, gitlab.WithContext(ctx))
 	if getErr == nil {
-		updated, _, err := a.client.GroupVariables.UpdateVariable(opts.Group, opts.Key, groupVariableUpdateOptions(opts, filter), gitlab.WithContext(ctx))
+		updated, updateResp, err := a.client.GroupVariables.UpdateVariable(opts.Group, opts.Key, groupVariableUpdateOptions(opts, filter), gitlab.WithContext(ctx))
 		if err != nil {
-			return gitLabVariableStatus{}, fmt.Errorf("update gitlab group variable %s: %w", opts.Key, err)
+			return gitLabVariableStatus{}, gitLabSDKFailure(ctx, gitLabStatusCode(updateResp))
 		}
 		return groupVariableStatus(updated), nil
 	}
 	if !gitLabNotFound(resp) {
-		return gitLabVariableStatus{}, fmt.Errorf("get gitlab group variable %s: %w", opts.Key, getErr)
+		return gitLabVariableStatus{}, gitLabSDKFailure(ctx, gitLabStatusCode(resp))
 	}
-	created, _, err := a.client.GroupVariables.CreateVariable(opts.Group, groupVariableCreateOptions(opts), gitlab.WithContext(ctx))
+	created, createResp, err := a.client.GroupVariables.CreateVariable(opts.Group, groupVariableCreateOptions(opts), gitlab.WithContext(ctx))
 	if err != nil {
-		return gitLabVariableStatus{}, fmt.Errorf("create gitlab group variable %s: %w", opts.Key, err)
+		return gitLabVariableStatus{}, gitLabSDKFailure(ctx, gitLabStatusCode(createResp))
 	}
 	return groupVariableStatus(created), nil
 }
@@ -154,7 +154,7 @@ func (a *sdkGitLabSecretsEnvironmentAPI) ListVariables(ctx context.Context, opts
 		for {
 			vars, resp, err := a.client.ProjectVariables.ListVariables(opts.Project, listOpts, gitlab.WithContext(ctx))
 			if err != nil {
-				return nil, fmt.Errorf("list gitlab project variables: %w", err)
+				return nil, gitLabSDKFailure(ctx, gitLabStatusCode(resp))
 			}
 			for _, variable := range vars {
 				status := projectVariableStatus(variable)
@@ -178,7 +178,7 @@ func (a *sdkGitLabSecretsEnvironmentAPI) ListVariables(ctx context.Context, opts
 		for {
 			vars, resp, err := a.client.GroupVariables.ListVariables(opts.Group, listOpts, gitlab.WithContext(ctx))
 			if err != nil {
-				return nil, fmt.Errorf("list gitlab group variables: %w", err)
+				return nil, gitLabSDKFailure(ctx, gitLabStatusCode(resp))
 			}
 			for _, variable := range vars {
 				status := groupVariableStatus(variable)
@@ -212,14 +212,14 @@ func (a *sdkGitLabSecretsEnvironmentAPI) EnsureEnvironment(ctx context.Context, 
 			return env, false, nil
 		}
 	}
-	created, _, err := a.client.Environments.CreateEnvironment(opts.Project, &gitlab.CreateEnvironmentOptions{
+	created, createResp, err := a.client.Environments.CreateEnvironment(opts.Project, &gitlab.CreateEnvironmentOptions{
 		Name:        gitlab.Ptr(opts.Name),
 		Description: optionalString(opts.Description),
 		ExternalURL: optionalString(opts.ExternalURL),
 		Tier:        optionalString(opts.Tier),
 	}, gitlab.WithContext(ctx))
 	if err != nil {
-		return gitLabEnvironmentStatus{}, false, fmt.Errorf("create gitlab environment %q: %w", opts.Name, err)
+		return gitLabEnvironmentStatus{}, false, gitLabSDKFailure(ctx, gitLabStatusCode(createResp))
 	}
 	return environmentStatus(created), true, nil
 }
@@ -238,7 +238,7 @@ func (a *sdkGitLabSecretsEnvironmentAPI) ListEnvironments(ctx context.Context, p
 	for {
 		envs, resp, err := a.client.Environments.ListEnvironments(project, listOpts, gitlab.WithContext(ctx))
 		if err != nil {
-			return nil, fmt.Errorf("list gitlab environments: %w", err)
+			return nil, gitLabSDKFailure(ctx, gitLabStatusCode(resp))
 		}
 		for _, env := range envs {
 			out = append(out, environmentStatus(env))
@@ -369,6 +369,13 @@ func environmentStatus(env *gitlab.Environment) gitLabEnvironmentStatus {
 		Tier:        env.Tier,
 		ExternalURL: env.ExternalURL,
 	}
+}
+
+func gitLabStatusCode(resp *gitlab.Response) int {
+	if resp == nil || resp.Response == nil {
+		return 0
+	}
+	return resp.StatusCode
 }
 
 func gitLabNotFound(resp *gitlab.Response) bool {

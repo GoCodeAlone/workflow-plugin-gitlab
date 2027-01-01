@@ -145,8 +145,9 @@ func TestTypedTriggerPipelineStepExecutesWithMockClient(t *testing.T) {
 }
 
 func TestTypedClientServicePipelineStatus(t *testing.T) {
+	server, _ := gitLabSDKFixture(t, "fixture-token")
 	provider := NewGitLabPlugin().(sdk.TypedModuleProvider)
-	config, err := anypb.New(&contracts.GitLabClientConfig{Token: "mock"})
+	config, err := anypb.New(&contracts.GitLabClientConfig{Token: "fixture-token", Url: server.URL + "/gitlab"})
 	if err != nil {
 		t.Fatalf("pack config: %v", err)
 	}
@@ -154,6 +155,7 @@ func TestTypedClientServicePipelineStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTypedModule: %v", err)
 	}
+	trustGitLabFixture(t, module.(*gitlabClientModule).NewHTTPClient().(*httpGitLabClient).httpClient, server)
 	invoker, ok := module.(sdk.TypedServiceInvoker)
 	if !ok {
 		t.Fatal("expected TypedServiceInvoker")
@@ -182,12 +184,14 @@ func TestTypedClientServicePipelineStatus(t *testing.T) {
 }
 
 func TestLegacyStepResolvesNamedClientModule(t *testing.T) {
+	server, _ := gitLabSDKFixture(t, "fixture-token")
 	provider := NewGitLabPlugin()
 	moduleProvider := provider.(sdk.ModuleProvider)
 	stepProvider := provider.(sdk.StepProvider)
 
 	if _, err := moduleProvider.CreateModule("gitlab.client", "gitlab-client", map[string]any{
-		"token": "mock",
+		"token": "fixture-token",
+		"url":   server.URL + "/gitlab",
 	}); err != nil {
 		t.Fatalf("CreateModule: %v", err)
 	}
@@ -204,9 +208,11 @@ func TestLegacyStepResolvesNamedClientModule(t *testing.T) {
 	if !ok {
 		t.Fatalf("step type = %T, want *triggerPipelineStep", step)
 	}
-	if _, ok := trigger.client.(*mockGitLabClient); !ok {
-		t.Fatalf("client type = %T, want *mockGitLabClient", trigger.client)
+	actual, ok := trigger.client.(*httpGitLabClient)
+	if !ok {
+		t.Fatalf("client type = %T, want real SDK adapter", trigger.client)
 	}
+	trustGitLabFixture(t, actual.httpClient, server)
 
 	result, err := trigger.Execute(context.Background(), nil, nil, nil, nil, nil)
 	if err != nil {
@@ -218,11 +224,12 @@ func TestLegacyStepResolvesNamedClientModule(t *testing.T) {
 }
 
 func TestTypedStepResolvesNamedClientModule(t *testing.T) {
+	server, _ := gitLabSDKFixture(t, "fixture-token")
 	provider := NewGitLabPlugin().(*gitlabPlugin)
 	var moduleProvider sdk.TypedModuleProvider = provider
 	var stepProvider sdk.TypedStepProvider = provider
 
-	moduleConfig, err := anypb.New(&contracts.GitLabClientConfig{Token: "mock"})
+	moduleConfig, err := anypb.New(&contracts.GitLabClientConfig{Token: "fixture-token", Url: server.URL + "/gitlab"})
 	if err != nil {
 		t.Fatalf("pack module config: %v", err)
 	}
@@ -245,6 +252,7 @@ func TestTypedStepResolvesNamedClientModule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("clientFromTypedConfig: %v", err)
 	}
+	trustGitLabFixture(t, client.(*httpGitLabClient).httpClient, server)
 	result, err := typedTriggerPipeline(client)(context.Background(), sdk.TypedStepRequest[*contracts.TriggerPipelineConfig, *contracts.TriggerPipelineInput]{
 		Config: &contracts.TriggerPipelineConfig{
 			Client:  "gitlab-client",

@@ -1,14 +1,14 @@
 package internal
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"fmt"
-	"io"
+	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
+
+	gitlab "gitlab.com/gitlab-org/api/client-go/v2"
 )
 
 // GitLabClient is the interface for interacting with the GitLab REST API v4.
@@ -49,186 +49,165 @@ type MergeRequestOptions struct {
 	Description  string
 }
 
-// httpGitLabClient implements GitLabClient using net/http.
+// httpGitLabClient owns the HTTP boundary used by the official GitLab SDK.
+// The historical private name is retained; no API URL is assembled here.
 type httpGitLabClient struct {
 	baseURL    string
 	httpClient *http.Client
+	configErr  error
+	boundToken string
 }
 
-// newHTTPGitLabClient returns a production GitLab API client.
 func newHTTPGitLabClient(baseURL string) GitLabClient {
-	if baseURL == "" {
-		baseURL = "https://gitlab.com"
-	}
-	return &httpGitLabClient{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		httpClient: &http.Client{
-			Timeout: 30 * time.Second,
-		},
-	}
+	base, client, err := newOwnedGitLabHTTPClient(baseURL)
+	return &httpGitLabClient{baseURL: base, httpClient: client, configErr: err}
 }
 
-// doRequest performs an authenticated request to the GitLab API v4.
-func (c *httpGitLabClient) doRequest(ctx context.Context, method, path string, body any, token string) ([]byte, int, error) {
-	var bodyReader io.Reader
-	if body != nil {
-		data, err := json.Marshal(body)
-		if err != nil {
-			return nil, 0, fmt.Errorf("marshal request body: %w", err)
+func (c *httpGitLabClient) sdkClient(token string) (*gitlab.Client, error) {
+	if c.configErr != nil {
+		return nil, c.configErr
+	}
+	if c.boundToken != "" {
+		if token != "" && token != c.boundToken {
+			return nil, errors.New("gitlab module credential conflict")
 		}
-		bodyReader = bytes.NewReader(data)
+		token = c.boundToken
 	}
-
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
+	if token == "" || strings.TrimSpace(token) != token || strings.ContainsAny(token, "\r\n\x00") {
+		return nil, errors.New("gitlab token is required or invalid")
+	}
+	client, err := gitlab.NewClient(token, gitlab.WithBaseURL(c.baseURL), gitlab.WithHTTPClient(c.httpClient), gitlab.WithoutRetries())
 	if err != nil {
-		return nil, 0, fmt.Errorf("create request: %w", err)
+		return nil, errors.New("gitlab API client initialization failed")
 	}
-
-	req.Header.Set("PRIVATE-TOKEN", token)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, 0, fmt.Errorf("execute request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, resp.StatusCode, fmt.Errorf("read response body: %w", err)
-	}
-
-	return respBody, resp.StatusCode, nil
+	return client, nil
 }
 
-// encodeProjectID URL-encodes a project path (e.g. "group/project" → "group%2Fproject").
-func encodeProjectID(id string) string {
-	return strings.ReplaceAll(id, "/", "%2F")
+// A project is a positive numeric ID or a canonical namespace/project path,
+// not an already escaped URL or a relative path. The SDK owns URL encoding.
+func validGitLabProject(project string) bool {
+	if project == "" || len(project) > 1024 {
+		return false
+	}
+	if !strings.Contains(project, "/") {
+		for _, c := range project {
+			if c < '0' || c > '9' {
+				return false
+			}
+		}
+		id, err := strconv.ParseInt(project, 10, 64)
+		return err == nil && id > 0 && strconv.FormatInt(id, 10) == project
+	}
+	for _, segment := range strings.Split(project, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+		for i := 0; i < len(segment); i++ {
+			c := segment[i]
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
-// TriggerPipeline triggers a GitLab CI pipeline on the given ref.
+func gitLabObservedID(id int64) bool {
+	return id > 0 && int64(int(id)) == id
+}
+
+func pipelineFromSDK(p *gitlab.Pipeline) (*Pipeline, error) {
+	if p == nil || !gitLabObservedID(p.ID) {
+		return nil, errors.New("gitlab pipeline response identity unproved")
+	}
+	created := ""
+	if p.CreatedAt != nil {
+		created = p.CreatedAt.Format(time.RFC3339Nano)
+	}
+	return &Pipeline{ID: int(p.ID), Status: p.Status, Ref: p.Ref, SHA: p.SHA, WebURL: p.WebURL, CreatedAt: created}, nil
+}
+
 func (c *httpGitLabClient) TriggerPipeline(ctx context.Context, projectID, ref string, variables map[string]string, token string) (*Pipeline, error) {
-	body := map[string]any{"ref": ref}
+	if !validGitLabProject(projectID) {
+		return nil, errors.New("gitlab project identity invalid")
+	}
+	client, err := c.sdkClient(token)
+	if err != nil {
+		return nil, err
+	}
+	opts := &gitlab.CreatePipelineOptions{Ref: gitlab.Ptr(ref)}
 	if len(variables) > 0 {
-		vars := make([]map[string]string, 0, len(variables))
-		for k, v := range variables {
-			vars = append(vars, map[string]string{"key": k, "value": v})
+		var vars []*gitlab.PipelineVariableOptions
+		for key, value := range variables {
+			vars = append(vars, &gitlab.PipelineVariableOptions{Key: gitlab.Ptr(key), Value: gitlab.Ptr(value)})
 		}
-		body["variables"] = vars
+		opts.Variables = &vars
 	}
-
-	path := fmt.Sprintf("/api/v4/projects/%s/pipeline", encodeProjectID(projectID))
-	respBody, status, err := c.doRequest(ctx, http.MethodPost, path, body, token)
-	if err != nil {
-		return nil, fmt.Errorf("trigger pipeline: %w", err)
+	p, resp, err := client.Pipelines.CreatePipeline(projectID, opts, gitlab.WithContext(ctx))
+	if err != nil || gitLabStatusCode(resp) != http.StatusCreated {
+		return nil, gitLabSDKFailure(ctx, gitLabStatusCode(resp))
 	}
-	if status != http.StatusCreated {
-		return nil, fmt.Errorf("trigger pipeline: unexpected status %d: %s", status, string(respBody))
-	}
-
-	var pipeline Pipeline
-	if err := json.Unmarshal(respBody, &pipeline); err != nil {
-		return nil, fmt.Errorf("parse pipeline response: %w", err)
-	}
-	return &pipeline, nil
+	return pipelineFromSDK(p)
 }
 
-// GetPipeline retrieves the status of a GitLab CI pipeline.
 func (c *httpGitLabClient) GetPipeline(ctx context.Context, projectID string, pipelineID int, token string) (*Pipeline, error) {
-	path := fmt.Sprintf("/api/v4/projects/%s/pipelines/%d", encodeProjectID(projectID), pipelineID)
-	respBody, status, err := c.doRequest(ctx, http.MethodGet, path, nil, token)
+	if !validGitLabProject(projectID) || pipelineID <= 0 {
+		return nil, errors.New("gitlab project or pipeline identity invalid")
+	}
+	client, err := c.sdkClient(token)
 	if err != nil {
-		return nil, fmt.Errorf("get pipeline: %w", err)
+		return nil, err
 	}
-	if status != http.StatusOK {
-		return nil, fmt.Errorf("get pipeline: unexpected status %d", status)
+	p, resp, err := client.Pipelines.GetPipeline(projectID, int64(pipelineID), gitlab.WithContext(ctx))
+	if err != nil || gitLabStatusCode(resp) != http.StatusOK {
+		return nil, gitLabSDKFailure(ctx, gitLabStatusCode(resp))
 	}
-
-	var pipeline Pipeline
-	if err := json.Unmarshal(respBody, &pipeline); err != nil {
-		return nil, fmt.Errorf("parse pipeline response: %w", err)
+	result, err := pipelineFromSDK(p)
+	if err != nil {
+		return nil, err
 	}
-	return &pipeline, nil
+	if result.ID != pipelineID {
+		return nil, errors.New("gitlab pipeline response identity mismatch")
+	}
+	return result, nil
 }
 
-// CreateMergeRequest creates a GitLab merge request.
 func (c *httpGitLabClient) CreateMergeRequest(ctx context.Context, projectID string, opts MergeRequestOptions, token string) (*MergeRequest, error) {
-	body := map[string]any{
-		"source_branch": opts.SourceBranch,
-		"target_branch": opts.TargetBranch,
-		"title":         opts.Title,
+	if !validGitLabProject(projectID) {
+		return nil, errors.New("gitlab project identity invalid")
 	}
+	client, err := c.sdkClient(token)
+	if err != nil {
+		return nil, err
+	}
+	p := &gitlab.CreateMergeRequestOptions{SourceBranch: gitlab.Ptr(opts.SourceBranch), TargetBranch: gitlab.Ptr(opts.TargetBranch), Title: gitlab.Ptr(opts.Title)}
 	if opts.Description != "" {
-		body["description"] = opts.Description
+		p.Description = gitlab.Ptr(opts.Description)
 	}
-
-	path := fmt.Sprintf("/api/v4/projects/%s/merge_requests", encodeProjectID(projectID))
-	respBody, status, err := c.doRequest(ctx, http.MethodPost, path, body, token)
-	if err != nil {
-		return nil, fmt.Errorf("create MR: %w", err)
+	m, resp, err := client.MergeRequests.CreateMergeRequest(projectID, p, gitlab.WithContext(ctx))
+	if err != nil || gitLabStatusCode(resp) != http.StatusCreated {
+		return nil, gitLabSDKFailure(ctx, gitLabStatusCode(resp))
 	}
-	if status != http.StatusCreated {
-		return nil, fmt.Errorf("create MR: unexpected status %d: %s", status, string(respBody))
+	if m == nil || !gitLabObservedID(m.ID) || !gitLabObservedID(m.IID) {
+		return nil, errors.New("gitlab merge request response identity unproved")
 	}
-
-	var mr MergeRequest
-	if err := json.Unmarshal(respBody, &mr); err != nil {
-		return nil, fmt.Errorf("parse MR response: %w", err)
-	}
-	return &mr, nil
+	return &MergeRequest{ID: int(m.ID), IID: int(m.IID), Title: m.Title, State: m.State, SourceBranch: m.SourceBranch, TargetBranch: m.TargetBranch, WebURL: m.WebURL}, nil
 }
 
-// CommentOnMR posts a note on a GitLab merge request.
 func (c *httpGitLabClient) CommentOnMR(ctx context.Context, projectID string, mrIID int, body, token string) error {
-	path := fmt.Sprintf("/api/v4/projects/%s/merge_requests/%d/notes", encodeProjectID(projectID), mrIID)
-	_, status, err := c.doRequest(ctx, http.MethodPost, path, map[string]any{"body": body}, token)
+	if !validGitLabProject(projectID) || mrIID <= 0 {
+		return errors.New("gitlab project or merge request identity invalid")
+	}
+	client, err := c.sdkClient(token)
 	if err != nil {
-		return fmt.Errorf("comment on MR: %w", err)
+		return err
 	}
-	if status != http.StatusCreated {
-		return fmt.Errorf("comment on MR: unexpected status %d", status)
+	note, resp, err := client.Notes.CreateMergeRequestNote(projectID, int64(mrIID), &gitlab.CreateMergeRequestNoteOptions{Body: gitlab.Ptr(body)}, gitlab.WithContext(ctx))
+	if err != nil || gitLabStatusCode(resp) != http.StatusCreated {
+		return gitLabSDKFailure(ctx, gitLabStatusCode(resp))
 	}
-	return nil
-}
-
-// mockGitLabClient returns canned responses for testing without a real GitLab instance.
-type mockGitLabClient struct{}
-
-func (m *mockGitLabClient) TriggerPipeline(_ context.Context, projectID, ref string, _ map[string]string, _ string) (*Pipeline, error) {
-	return &Pipeline{
-		ID:        42,
-		Status:    "created",
-		Ref:       ref,
-		SHA:       "abc123def456",
-		WebURL:    "https://gitlab.example.com/" + projectID + "/-/pipelines/42",
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-	}, nil
-}
-
-func (m *mockGitLabClient) GetPipeline(_ context.Context, projectID string, pipelineID int, _ string) (*Pipeline, error) {
-	return &Pipeline{
-		ID:     pipelineID,
-		Status: "success",
-		Ref:    "main",
-		SHA:    "abc123def456",
-		WebURL: fmt.Sprintf("https://gitlab.example.com/%s/-/pipelines/%d", projectID, pipelineID),
-	}, nil
-}
-
-func (m *mockGitLabClient) CreateMergeRequest(_ context.Context, projectID string, opts MergeRequestOptions, _ string) (*MergeRequest, error) {
-	return &MergeRequest{
-		ID:           100,
-		IID:          1,
-		Title:        opts.Title,
-		State:        "opened",
-		SourceBranch: opts.SourceBranch,
-		TargetBranch: opts.TargetBranch,
-		WebURL:       "https://gitlab.example.com/" + projectID + "/-/merge_requests/1",
-	}, nil
-}
-
-func (m *mockGitLabClient) CommentOnMR(_ context.Context, _ string, _ int, _, _ string) error {
+	if note == nil || note.ID <= 0 {
+		return errors.New("gitlab note response identity unproved")
+	}
 	return nil
 }

@@ -60,7 +60,13 @@ func parseGitLabSecretSetConfig(raw map[string]any) (gitLabSecretSetConfig, erro
 	cfg.Protected = boolConfigVal(raw, "protected", false)
 	cfg.Raw = boolConfigVal(raw, "raw", false)
 	cfg.Token = os.ExpandEnv(strVal(raw, "token"))
-	cfg.URL = strVal(raw, "url")
+	if value, exists := raw["url"]; exists {
+		url, ok := value.(string)
+		if !ok {
+			return cfg, fmt.Errorf("gitlab HTTPS endpoint invalid")
+		}
+		cfg.URL = url
+	}
 	if err := (gitLabVariableOptions{
 		Scope:   cfg.Scope,
 		Project: cfg.Project,
@@ -133,7 +139,13 @@ func parseGitLabSecretListConfig(raw map[string]any) (gitLabSecretListConfig, er
 	cfg.Group = strVal(raw, "group")
 	cfg.EnvironmentScope = strVal(raw, "environment_scope")
 	cfg.Token = os.ExpandEnv(strVal(raw, "token"))
-	cfg.URL = strVal(raw, "url")
+	if value, exists := raw["url"]; exists {
+		url, ok := value.(string)
+		if !ok {
+			return cfg, fmt.Errorf("gitlab HTTPS endpoint invalid")
+		}
+		cfg.URL = url
+	}
 	if err := validateGitLabVariableListConfig(cfg.Scope, cfg.Project, cfg.Group); err != nil {
 		return cfg, err
 	}
@@ -195,7 +207,13 @@ func parseGitLabEnvironmentEnsureConfig(raw map[string]any) (gitLabEnvironmentEn
 		ExternalURL: strVal(raw, "external_url"),
 		Tier:        strVal(raw, "tier"),
 		Token:       os.ExpandEnv(strVal(raw, "token")),
-		URL:         strVal(raw, "url"),
+	}
+	if value, exists := raw["url"]; exists {
+		url, ok := value.(string)
+		if !ok {
+			return cfg, fmt.Errorf("gitlab HTTPS endpoint invalid")
+		}
+		cfg.URL = url
 	}
 	if strings.TrimSpace(cfg.Project) == "" {
 		return cfg, fmt.Errorf("config.project is required")
@@ -254,7 +272,13 @@ func parseGitLabEnvironmentListConfig(raw map[string]any) (gitLabEnvironmentList
 		Project: strVal(raw, "project"),
 		Name:    strVal(raw, "name"),
 		Token:   os.ExpandEnv(strVal(raw, "token")),
-		URL:     strVal(raw, "url"),
+	}
+	if value, exists := raw["url"]; exists {
+		url, ok := value.(string)
+		if !ok {
+			return cfg, fmt.Errorf("gitlab HTTPS endpoint invalid")
+		}
+		cfg.URL = url
 	}
 	if strings.TrimSpace(cfg.Project) == "" {
 		return cfg, fmt.Errorf("config.project is required")

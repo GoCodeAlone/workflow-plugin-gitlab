@@ -3,7 +3,6 @@ package internal
 import (
 	"context"
 	"fmt"
-	"os"
 	"strconv"
 
 	sdk "github.com/GoCodeAlone/workflow/plugin/external/sdk"
@@ -40,11 +39,7 @@ func newTriggerPipelineStep(name string, config map[string]any, client GitLabCli
 		return nil, fmt.Errorf("step.gitlab_trigger_pipeline %q: %w", name, err)
 	}
 	if client == nil {
-		if cfg.Token == "mock" {
-			client = &mockGitLabClient{}
-		} else {
-			client = newHTTPGitLabClient(cfg.URL)
-		}
+		client = newHTTPGitLabClient(cfg.URL)
 	}
 	return &triggerPipelineStep{name: name, config: cfg, client: client}, nil
 }
@@ -63,9 +58,19 @@ func parseTriggerPipelineConfig(raw map[string]any) (triggerPipelineConfig, erro
 	}
 
 	cfg.Token, _ = raw["token"].(string)
-	cfg.Token = os.ExpandEnv(cfg.Token)
+	token, err := resolveGitLabToken(cfg.Token)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.Token = token
 
-	cfg.URL, _ = raw["url"].(string)
+	if value, exists := raw["url"]; exists {
+		url, ok := value.(string)
+		if !ok {
+			return cfg, fmt.Errorf("gitlab HTTPS endpoint invalid")
+		}
+		cfg.URL = url
+	}
 
 	if vars, ok := raw["variables"].(map[string]any); ok {
 		cfg.Variables = make(map[string]string, len(vars))
@@ -130,11 +135,7 @@ func newPipelineStatusStep(name string, config map[string]any, client GitLabClie
 		return nil, fmt.Errorf("step.gitlab_pipeline_status %q: %w", name, err)
 	}
 	if client == nil {
-		if cfg.Token == "mock" {
-			client = &mockGitLabClient{}
-		} else {
-			client = newHTTPGitLabClient(cfg.URL)
-		}
+		client = newHTTPGitLabClient(cfg.URL)
 	}
 	return &pipelineStatusStep{name: name, config: cfg, client: client}, nil
 }
@@ -151,7 +152,11 @@ func parsePipelineStatusConfig(raw map[string]any) (pipelineStatusConfig, error)
 	case int:
 		cfg.PipelineID = v
 	case float64:
-		cfg.PipelineID = int(v)
+		n, ok := toInt(v)
+		if !ok {
+			return cfg, fmt.Errorf("config.pipeline_id is not a valid integer")
+		}
+		cfg.PipelineID = n
 	case string:
 		if v != "" {
 			n, err := strconv.Atoi(v)
@@ -161,14 +166,24 @@ func parsePipelineStatusConfig(raw map[string]any) (pipelineStatusConfig, error)
 			cfg.PipelineID = n
 		}
 	}
-	if cfg.PipelineID == 0 {
+	if cfg.PipelineID <= 0 {
 		return cfg, fmt.Errorf("config.pipeline_id is required")
 	}
 
 	cfg.Token, _ = raw["token"].(string)
-	cfg.Token = os.ExpandEnv(cfg.Token)
+	token, err := resolveGitLabToken(cfg.Token)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.Token = token
 
-	cfg.URL, _ = raw["url"].(string)
+	if value, exists := raw["url"]; exists {
+		url, ok := value.(string)
+		if !ok {
+			return cfg, fmt.Errorf("gitlab HTTPS endpoint invalid")
+		}
+		cfg.URL = url
+	}
 
 	return cfg, nil
 }
@@ -231,11 +246,7 @@ func newCreateMRStep(name string, config map[string]any, client GitLabClient) (*
 		return nil, fmt.Errorf("step.gitlab_create_merge_request %q: %w", name, err)
 	}
 	if client == nil {
-		if cfg.Token == "mock" {
-			client = &mockGitLabClient{}
-		} else {
-			client = newHTTPGitLabClient(cfg.URL)
-		}
+		client = newHTTPGitLabClient(cfg.URL)
 	}
 	return &createMRStep{name: name, config: cfg, client: client}, nil
 }
@@ -266,9 +277,19 @@ func parseCreateMRConfig(raw map[string]any) (createMRConfig, error) {
 	cfg.Description, _ = raw["description"].(string)
 
 	cfg.Token, _ = raw["token"].(string)
-	cfg.Token = os.ExpandEnv(cfg.Token)
+	token, err := resolveGitLabToken(cfg.Token)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.Token = token
 
-	cfg.URL, _ = raw["url"].(string)
+	if value, exists := raw["url"]; exists {
+		url, ok := value.(string)
+		if !ok {
+			return cfg, fmt.Errorf("gitlab HTTPS endpoint invalid")
+		}
+		cfg.URL = url
+	}
 
 	return cfg, nil
 }
@@ -334,11 +355,7 @@ func newMRCommentStep(name string, config map[string]any, client GitLabClient) (
 		return nil, fmt.Errorf("step.gitlab_mr_comment %q: %w", name, err)
 	}
 	if client == nil {
-		if cfg.Token == "mock" {
-			client = &mockGitLabClient{}
-		} else {
-			client = newHTTPGitLabClient(cfg.URL)
-		}
+		client = newHTTPGitLabClient(cfg.URL)
 	}
 	return &mrCommentStep{name: name, config: cfg, client: client}, nil
 }
@@ -355,7 +372,11 @@ func parseMRCommentConfig(raw map[string]any) (mrCommentConfig, error) {
 	case int:
 		cfg.MrIID = v
 	case float64:
-		cfg.MrIID = int(v)
+		n, ok := toInt(v)
+		if !ok {
+			return cfg, fmt.Errorf("config.mr_iid is not a valid integer")
+		}
+		cfg.MrIID = n
 	case string:
 		if v != "" {
 			n, err := strconv.Atoi(v)
@@ -365,7 +386,7 @@ func parseMRCommentConfig(raw map[string]any) (mrCommentConfig, error) {
 			cfg.MrIID = n
 		}
 	}
-	if cfg.MrIID == 0 {
+	if cfg.MrIID <= 0 {
 		return cfg, fmt.Errorf("config.mr_iid is required")
 	}
 
@@ -375,9 +396,19 @@ func parseMRCommentConfig(raw map[string]any) (mrCommentConfig, error) {
 	}
 
 	cfg.Token, _ = raw["token"].(string)
-	cfg.Token = os.ExpandEnv(cfg.Token)
+	token, err := resolveGitLabToken(cfg.Token)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.Token = token
 
-	cfg.URL, _ = raw["url"].(string)
+	if value, exists := raw["url"]; exists {
+		url, ok := value.(string)
+		if !ok {
+			return cfg, fmt.Errorf("gitlab HTTPS endpoint invalid")
+		}
+		cfg.URL = url
+	}
 
 	return cfg, nil
 }
