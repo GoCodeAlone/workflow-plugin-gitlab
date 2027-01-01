@@ -13,7 +13,6 @@ builds:
     binary: workflow-plugin-gitlab
     env:
       - CGO_ENABLED=0
-      - GOPRIVATE=github.com/GoCodeAlone/*
     ldflags:
       - "-s -w -X github.com/GoCodeAlone/workflow-plugin-gitlab/internal.Version={{.Version}}"
     goos:
